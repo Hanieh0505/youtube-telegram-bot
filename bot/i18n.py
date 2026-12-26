@@ -80,6 +80,13 @@ TEXTS: dict[str, dict[str, str]] = {
         "fa": "در حال آماده‌سازی ویدیو با کیفیت {quality}…\nممکن است چند لحظه طول بکشد.",
         "en": "Preparing your video in {quality}…\nThis may take a moment.",
     },
+    "downloading_progress": {
+        "fa": "در حال آماده‌سازی ({quality}) — {stage}\n{bar}",
+        "en": "Preparing ({quality}) — {stage}\n{bar}",
+    },
+    "stage_download": {"fa": "در حال دانلود", "en": "Downloading"},
+    "stage_merge": {"fa": "در حال ترکیب صدا و تصویر", "en": "Merging video & audio"},
+    "stage_convert": {"fa": "در حال تبدیل به MP3", "en": "Converting to MP3"},
     "ytdlp_missing": {
         "fa": "ابزار دانلود ویدیو روی این رایانه نصب نیست؛ فعلاً دانلود از یوتیوب فعال نیست.",
         "en": "The video downloader is not installed on this computer, so YouTube downloads are off.",
@@ -107,6 +114,14 @@ TEXTS: dict[str, dict[str, str]] = {
     "yt_mp3_needs_ffmpeg": {
         "fa": "برای تبدیل به MP3 نیاز به FFmpeg روی این رایانه است.",
         "en": "Converting to MP3 requires FFmpeg on this computer.",
+    },
+    "yt_bot_check": {
+        "fa": "یوتیوب موقتاً درخواست تأیید ربات داده است. کمی بعد دوباره امتحان کنید یا اتصال/سرور را بررسی کنید.",
+        "en": "YouTube temporarily requested a verification check. Try again shortly or check your connection.",
+    },
+    "yt_format_unavailable": {
+        "fa": "این کیفیت برای این ویدیو در دسترس نیست. کیفیت دیگری را انتخاب کنید.",
+        "en": "This quality is not available for this video. Please choose another quality.",
     },
     # saved
     "saved_title": {"fa": "⭐ ویدیوهای ذخیره‌شده ({count}):", "en": "⭐ Your saved videos ({count}):"},
@@ -144,6 +159,10 @@ TEXTS: dict[str, dict[str, str]] = {
         "en": "Your previous job is still running. Please wait.",
     },
     "processing": {"fa": "در حال پردازش ({quality})…", "en": "Processing ({quality})…"},
+    "processing_progress": {
+        "fa": "در حال پردازش ({quality})…\n{bar}",
+        "en": "Processing ({quality})…\n{bar}",
+    },
     "process_failed": {
         "fa": "پردازش ویدیو ناموفق بود. کیفیت دیگری را امتحان کنید یا فایل دیگری بفرستید.",
         "en": "Processing failed. Try another quality or send another file.",
@@ -169,6 +188,10 @@ TEXTS: dict[str, dict[str, str]] = {
     },
     # delivery
     "sending": {"fa": "در حال ارسال فایل…", "en": "Sending your file…"},
+    "sending_progress": {
+        "fa": "در حال ارسال فایل در تلگرام…\n{bar}",
+        "en": "Sending file in Telegram…\n{bar}",
+    },
     "sent": {
         "fa": "✅ فایل ارسال شد و نسخه‌های موقت حذف شدند.",
         "en": "✅ File sent. The temporary copies were deleted.",

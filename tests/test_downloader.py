@@ -69,6 +69,13 @@ class DownloaderUnitTests(unittest.TestCase):
         self.assertNotIn("+", dl.format_selector("720", allow_merge=False))
         self.assertEqual(dl.format_selector("mp3"), "bestaudio/best")
 
+    def test_parse_progress_percent(self):
+        self.assertEqual(dl.parse_progress_percent("PROG: 42.6%"), 43)
+        self.assertEqual(dl.parse_progress_percent("[download]  100% of   8.3MiB"), 100)
+        self.assertEqual(dl.parse_progress_percent("[download]   0.4% of  10.0MiB"), 0)
+        self.assertIsNone(dl.parse_progress_percent("[Merger] Merging formats into output.mp4"))
+        self.assertIsNone(dl.parse_progress_percent(""))
+
     def test_i18n_complete_and_clean(self):
         def fields(text):
             return {name for _, name, _, _ in string.Formatter().parse(text) if name}

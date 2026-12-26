@@ -5,12 +5,16 @@ import json
 import re
 import shutil
 import sys
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
 from . import media
 from .db import Video
+
+ProgressCallback = Callable[[int, str], Awaitable[None]]
+PROGRESS_RE = re.compile(r"(?:PROG:|\[download\])\s*(\d{1,3}(?:\.\d+)?)%")
 
 TIMEOUT = 15 * 60
 PROBE_TIMEOUT = 45
@@ -40,7 +44,6 @@ SAFE_FLAGS = (
     "--no-exec",
     "--no-playlist",
     "--no-warnings",
-    "--no-part",
     "--socket-timeout", "20",
     "--retries", "2",
     "--fragment-retries", "2",
@@ -70,6 +73,14 @@ class LiveUnsupported(DownloadError):
 
 class Unavailable(DownloadError):
     key = "yt_unavailable"
+
+
+class BotCheck(DownloadError):
+    key = "yt_bot_check"
+
+
+class FormatUnavailable(DownloadError):
+    key = "yt_format_unavailable"
 
 
 @dataclass(frozen=True)
@@ -132,6 +143,34 @@ def _ytdlp_cmd() -> list[str] | None:
 
 def available() -> bool:
     return _ytdlp_cmd() is not None
+
+
+def _js_runtime_args() -> tuple[str, ...]:
+    """Enable an installed JavaScript runtime so yt-dlp can unlock all YouTube formats."""
+    if shutil.which("deno"):
+        return ()  # Deno is enabled by default in yt-dlp.
+    for runtime in ("node", "bun"):
+        if shutil.which(runtime):
+            return ("--js-runtimes", runtime)
+    if shutil.which("qjs"):
+        return ("--js-runtimes", "quickjs")
+    return ()
+
+
+def has_js_runtime() -> bool:
+    return any(shutil.which(name) for name in ("deno", "node", "bun", "qjs"))
+
+
+def parse_progress_percent(line: str) -> int | None:
+    """Extract a 0..100 integer percentage from a yt-dlp progress output line."""
+    match = PROGRESS_RE.search(line or "")
+    if not match:
+        return None
+    try:
+        value = float(match.group(1))
+    except ValueError:
+        return None
+    return max(0, min(100, int(round(value))))
 
 
 def suffix(quality: str) -> str:
@@ -252,6 +291,10 @@ def _classify_error(stderr: str) -> DownloadError:
     low = (stderr or "").lower()
     if any(m in low for m in ("file is larger than max-filesize", "max-filesize")):
         return TooLarge()
+    if any(m in low for m in ("sign in to confirm you're not a bot", "confirm you’re not a bot")):
+        return BotCheck(stderr[-400:])
+    if any(m in low for m in ("requested format is not available", "no video formats found")):
+        return FormatUnavailable(stderr[-400:])
     if any(m in low for m in (
         "video unavailable",
         "private video",
@@ -272,6 +315,7 @@ async def _run(*args: str, timeout: float) -> bytes:
         raise ToolMissing()
     process = await asyncio.create_subprocess_exec(
         *cmd,
+        *_js_runtime_args(),
         *args,
         stdin=asyncio.subprocess.DEVNULL,
         stdout=asyncio.subprocess.PIPE,
@@ -286,8 +330,87 @@ async def _run(*args: str, timeout: float) -> bytes:
             process.kill()
             await process.wait()
     if process.returncode:
-        raise _classify_error(err.decode("utf-8", "replace"))
+        err_text = err.decode("utf-8", "replace").strip()
+        out_text = out.decode("utf-8", "replace").strip()
+        detail = err_text or out_text or f"exit code {process.returncode}"
+        raise _classify_error(detail)
     return out
+
+
+async def _run_with_progress(
+    *args: str,
+    timeout: float,
+    on_progress: ProgressCallback | None,
+) -> None:
+    cmd = _ytdlp_cmd()
+    if cmd is None:
+        raise ToolMissing()
+    process = await asyncio.create_subprocess_exec(
+        *cmd,
+        *_js_runtime_args(),
+        *args,
+        stdin=asyncio.subprocess.DEVNULL,
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.PIPE,
+    )
+    tail_out: list[str] = []
+    stream_index = 0
+    last_raw = 0
+
+    async def read_stdout() -> None:
+        nonlocal stream_index, last_raw
+        assert process.stdout is not None
+        while True:
+            raw = await process.stdout.readline()
+            if not raw:
+                break
+            line = raw.decode("utf-8", "replace").strip()
+            if not line:
+                continue
+            if on_progress is not None:
+                if line.startswith("[download] Destination:"):
+                    stream_index += 1
+                    last_raw = 0
+                    continue
+                if line.startswith("[Merger]"):
+                    await on_progress(96, "merging")
+                    continue
+                if line.startswith("[ExtractAudio]"):
+                    await on_progress(95, "converting")
+                    continue
+                pct = parse_progress_percent(line)
+                if pct is not None:
+                    if stream_index <= 1 and pct < last_raw:
+                        # Fallback detection when stream switches without Destination line.
+                        stream_index = 2
+                    last_raw = pct
+                    if stream_index >= 2:
+                        overall = 50 + int(pct * 0.45)
+                    else:
+                        overall = int(pct * 0.90) if stream_index == 0 else int(pct * 0.50)
+                    await on_progress(min(95, overall), "downloading")
+                    continue
+            tail_out.append(line)
+            if len(tail_out) > 20:
+                tail_out.pop(0)
+
+    stderr_task = asyncio.create_task(process.stderr.read()) if process.stderr else None
+    try:
+        await asyncio.wait_for(asyncio.gather(read_stdout(), process.wait()), timeout)
+    except asyncio.TimeoutError:
+        raise DownloadError("timeout") from None
+    finally:
+        if process.returncode is None:
+            process.kill()
+            await process.wait()
+        if stderr_task is not None and not stderr_task.done():
+            stderr_task.cancel()
+    err_bytes = await stderr_task if stderr_task is not None else b""
+    if process.returncode:
+        err_text = err_bytes.decode("utf-8", "replace").strip()
+        out_text = "\n".join(tail_out).strip()
+        detail = err_text or out_text or f"exit code {process.returncode}"
+        raise _classify_error(detail)
 
 
 def _video_from_info(info: dict, fallback_id: str = "") -> Video:
@@ -361,6 +484,7 @@ async def download_video(
     folder: Path,
     max_bytes: int,
     max_seconds: int,
+    on_progress: ProgressCallback | None = None,
 ) -> Path:
     if quality not in YT_QUALITIES:
         raise DownloadError("invalid quality")
@@ -377,12 +501,15 @@ async def download_video(
     template = str(folder / "output.%(ext)s")
     args = [
         *SAFE_FLAGS,
-        "--restrict-filenames",
         "--max-filesize", str(max_bytes),
-        "--match-filter", f"!is_live & duration <= {max_seconds}",
         "-f", format_selector(quality, allow_merge=has_ffmpeg),
         "-o", template,
     ]
+    if on_progress is not None:
+        args += ["--newline", "--progress", "--progress-template", "download:PROG:%(progress._percent_str)s"]
+    ffmpeg_bin = shutil.which("ffmpeg")
+    if ffmpeg_bin:
+        args += ["--ffmpeg-location", str(Path(ffmpeg_bin).parent)]
     if quality == "mp3":
         args += ["-x", "--audio-format", "mp3", "--audio-quality", "128K"]
     elif has_ffmpeg:
@@ -391,7 +518,12 @@ async def download_video(
 
     target = folder / f"output{suffix(quality)}"
     try:
-        await _run(*args, timeout=TIMEOUT)
+        if on_progress is not None:
+            await on_progress(0, "downloading")
+            await _run_with_progress(*args, timeout=TIMEOUT, on_progress=on_progress)
+            await on_progress(100, "downloading")
+        else:
+            await _run(*args, timeout=TIMEOUT)
         resolved_folder = folder.resolve()
         if not target.exists():
             # Fallback if yt-dlp produced a different container when FFmpeg is absent.

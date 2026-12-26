@@ -2,8 +2,11 @@
 import asyncio
 import json
 import shutil
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from pathlib import Path
+
+ProgressCallback = Callable[[int], Awaitable[None]]
 
 TIMEOUT = 15 * 60
 LOWER = {"480": ("360", "mp3"), "360": ("mp3",), "mp3": ()}
@@ -82,7 +85,13 @@ async def probe(path: Path) -> MediaInfo:
     )
 
 
-async def convert(source: Path, target: Path, quality: str) -> None:
+async def convert(
+    source: Path,
+    target: Path,
+    quality: str,
+    duration: float = 0,
+    on_progress: ProgressCallback | None = None,
+) -> None:
     if quality == "mp3":
         options = ["-map", "0:a:0", "-vn", "-c:a", "libmp3lame", "-b:a", "128k"]
     else:
@@ -96,10 +105,52 @@ async def convert(source: Path, target: Path, quality: str) -> None:
             "-c:a", "aac", "-b:a", "128k", "-ac", "2", "-movflags", "+faststart",
         ]
     try:
-        await _run(
-            "ffmpeg", "-hide_banner", "-nostdin", "-v", "error", "-y", *SAFE_INPUT,
-            "-i", str(source), *options, "-map_metadata", "-1", str(target), timeout=TIMEOUT,
-        )
+        if on_progress is not None and duration > 0:
+            process = await asyncio.create_subprocess_exec(
+                "ffmpeg", "-hide_banner", "-nostdin", "-v", "error", "-y", *SAFE_INPUT,
+                "-i", str(source), *options, "-map_metadata", "-1",
+                "-progress", "pipe:1", "-nostats", str(target),
+                stdin=asyncio.subprocess.DEVNULL,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE,
+            )
+
+            async def read_progress() -> None:
+                assert process.stdout is not None
+                await on_progress(0)
+                while True:
+                    raw = await process.stdout.readline()
+                    if not raw:
+                        break
+                    line = raw.decode("utf-8", "replace").strip()
+                    if line.startswith(("out_time_us=", "out_time_ms=")):
+                        raw_val = line.split("=", 1)[1].strip()
+                        if raw_val.isdigit():
+                            secs = int(raw_val) / 1_000_000
+                            pct = min(99, max(0, int(round((secs / duration) * 100))))
+                            await on_progress(pct)
+                    elif line == "progress=end":
+                        await on_progress(100)
+
+            stderr_task = asyncio.create_task(process.stderr.read()) if process.stderr else None
+            try:
+                await asyncio.wait_for(asyncio.gather(read_progress(), process.wait()), TIMEOUT)
+            except asyncio.TimeoutError:
+                raise MediaError("timeout") from None
+            finally:
+                if process.returncode is None:
+                    process.kill()
+                    await process.wait()
+                if stderr_task is not None and not stderr_task.done():
+                    stderr_task.cancel()
+            err = await stderr_task if stderr_task is not None else b""
+            if process.returncode:
+                raise MediaError(err.decode("utf-8", "replace")[-500:])
+        else:
+            await _run(
+                "ffmpeg", "-hide_banner", "-nostdin", "-v", "error", "-y", *SAFE_INPUT,
+                "-i", str(source), *options, "-map_metadata", "-1", str(target), timeout=TIMEOUT,
+            )
         if not target.exists() or target.stat().st_size == 0:
             raise MediaError("empty output")
     except BaseException:

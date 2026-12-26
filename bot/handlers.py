@@ -2,12 +2,14 @@
 import asyncio
 import logging
 import re
+import time
+from collections.abc import AsyncGenerator, Awaitable, Callable
 from dataclasses import dataclass, field
 from html import escape
-from pathlib import PurePath
+from pathlib import Path, PurePath
 
 from aiogram import Bot, F, Router
-from aiogram.exceptions import TelegramAPIError, TelegramBadRequest
+from aiogram.exceptions import TelegramAPIError, TelegramBadRequest, TelegramRetryAfter
 from aiogram.filters import Command, CommandStart
 from aiogram.types import (
     CallbackQuery, ErrorEvent, FSInputFile, LinkPreviewOptions, Message,
@@ -83,6 +85,85 @@ def output_name(title: str, quality: str, actual_suffix: str | None = None) -> s
 
 def megabytes(size: int) -> str:
     return f"{size / 1_000_000:.1f}"
+
+
+def progress_bar(percent: int, width: int = 10) -> str:
+    clamped = max(0, min(100, int(percent)))
+    filled = round((clamped / 100) * width)
+    return f"{'█' * filled}{'░' * (width - filled)} {clamped}%"
+
+
+class ProgressUpdater:
+    """Throttles message edits so Telegram never rate-limits live progress updates."""
+
+    def __init__(
+        self,
+        message: Message,
+        render: Callable[[int, str], str],
+        min_interval: float = 1.5,
+    ):
+        self._message = message
+        self._render = render
+        self._min_interval = min_interval
+        self._last_edit = 0.0
+        self._last_pct = -1
+        self._last_stage = ""
+        self._task: asyncio.Task | None = None
+
+    async def update(self, percent: int, stage: str = "") -> None:
+        now = time.monotonic()
+        stage_changed = stage != self._last_stage
+        force = percent in (0, 100) or stage_changed
+        if not force and (percent == self._last_pct or now - self._last_edit < self._min_interval):
+            return
+        self._last_edit = now
+        self._last_pct = percent
+        self._last_stage = stage
+        try:
+            await self._message.edit_text(
+                self._render(percent, stage),
+                parse_mode="HTML",
+                link_preview_options=NO_PREVIEW,
+            )
+        except TelegramRetryAfter as error:
+            self._last_edit = now + error.retry_after
+        except TelegramBadRequest:
+            pass
+
+    def schedule(self, percent: int, stage: str = "") -> None:
+        """Non-blocking variant used while streaming upload chunks to Telegram."""
+        if self._task is not None and not self._task.done():
+            return
+        now = time.monotonic()
+        if percent < 100 and (percent == self._last_pct or now - self._last_edit < self._min_interval):
+            return
+        self._task = asyncio.create_task(self.update(percent, stage))
+
+    async def wait(self) -> None:
+        if self._task is not None and not self._task.done():
+            await asyncio.gather(self._task, return_exceptions=True)
+
+
+class ProgressInputFile(FSInputFile):
+    """Streams a local file to Telegram while reporting exact upload percentage."""
+
+    def __init__(
+        self,
+        path: Path,
+        filename: str,
+        on_progress: Callable[[int], None],
+    ):
+        super().__init__(path, filename=filename)
+        self._total = path.stat().st_size if path.exists() else 0
+        self._on_progress = on_progress
+
+    async def read(self, bot: Bot) -> AsyncGenerator[bytes, None]:
+        sent = 0
+        async for chunk in super().read(bot):
+            sent += len(chunk)
+            if self._total > 0:
+                self._on_progress(min(100, int((sent / self._total) * 100)))
+            yield chunk
 
 
 # --- start, language, menu ---
@@ -364,7 +445,23 @@ async def _prepare_youtube(callback: CallbackQuery, app: App, lang: str, job, qu
     job.busy = True  # set before first await so double taps cannot start duplicate downloads
     try:
         await answer(callback)
-        await edit(callback.message, t(lang, "downloading", quality=quality_label(quality)))
+        q_label = quality_label(quality)
+        stage_keys = {
+            "downloading": "stage_download",
+            "merging": "stage_merge",
+            "converting": "stage_convert",
+        }
+        updater = ProgressUpdater(
+            callback.message,
+            lambda pct, stage: t(
+                lang,
+                "downloading_progress",
+                quality=q_label,
+                stage=t(lang, stage_keys.get(stage, "stage_download")),
+                bar=progress_bar(pct),
+            ),
+        )
+        await updater.update(0, "downloading")
         if job.output:
             job.output.unlink(missing_ok=True)
             job.output = None
@@ -376,6 +473,7 @@ async def _prepare_youtube(callback: CallbackQuery, app: App, lang: str, job, qu
                     job.folder,
                     max_bytes=app.config.max_youtube_bytes,
                     max_seconds=app.config.max_youtube_seconds,
+                    on_progress=updater.update,
                 )
         except downloader.TooLarge:
             await edit(
@@ -414,14 +512,25 @@ async def _prepare_upload(callback: CallbackQuery, app: App, lang: str, job, qua
     job.busy = True  # set before the first await, so a double tap cannot start two jobs
     try:
         await answer(callback)
-        await edit(callback.message, t(lang, "processing", quality=media.label(quality)))
+        q_label = media.label(quality)
+        updater = ProgressUpdater(
+            callback.message,
+            lambda pct, _stage: t(lang, "processing_progress", quality=q_label, bar=progress_bar(pct)),
+        )
+        await updater.update(0)
         if job.output:
             job.output.unlink(missing_ok=True)
             job.output = None
         target = job.folder / f"output{media.suffix(quality)}"
         try:
             async with app.slots:
-                await media.convert(job.source, target, quality)
+                await media.convert(
+                    job.source,
+                    target,
+                    quality,
+                    duration=job.info.duration if job.info else 0,
+                    on_progress=updater.update,
+                )
         except media.MediaError as error:
             log.warning("FFmpeg failed: %s", error)
             await edit(callback.message, t(lang, "process_failed"), kb.qualities(lang, job.id))
@@ -478,9 +587,13 @@ async def deliver_telegram(message: Message, app: App, bot: Bot, lang: str, job)
     if job.output.stat().st_size >= app.max_telegram_bytes:
         await offer_delivery(message, app, lang, job)
         return
-    await edit(message, t(lang, "sending"))
+    updater = ProgressUpdater(
+        message,
+        lambda pct, _stage: t(lang, "sending_progress", bar=progress_bar(pct)),
+    )
+    await updater.update(0)
     filename = output_name(job.title, job.quality, actual_suffix=job.output.suffix)
-    file = FSInputFile(job.output, filename=filename)
+    file = ProgressInputFile(job.output, filename=filename, on_progress=updater.schedule)
     try:
         if job.quality == "mp3":
             await bot.send_audio(message.chat.id, file, request_timeout=TRANSFER_TIMEOUT)
@@ -489,9 +602,11 @@ async def deliver_telegram(message: Message, app: App, bot: Bot, lang: str, job)
                 message.chat.id, file, supports_streaming=True, request_timeout=TRANSFER_TIMEOUT
             )
     except TelegramAPIError as error:
+        await updater.wait()
         log.warning("Sending the file failed: %s", error)
         await offer_delivery(message, app, lang, job, t(lang, "send_failed") + "\n\n")
         return
+    await updater.wait()
     app.jobs.drop(job)
     await edit(message, t(lang, "sent"))
 

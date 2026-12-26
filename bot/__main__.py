@@ -84,6 +84,8 @@ def main() -> int:
             log.warning("YOUTUBE_API_KEY is missing and yt-dlp was not found: search is unavailable.")
     if not downloader.available():
         log.warning("yt-dlp was not found: YouTube downloading is switched off.")
+    elif not downloader.has_js_runtime():
+        log.warning("No JavaScript runtime (Deno/Node) found: some YouTube formats may be unavailable.")
     if not media.available():
         log.warning("FFmpeg was not found: MP3 conversion, upload processing and HD merging are off.")
     try:

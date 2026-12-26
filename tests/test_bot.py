@@ -172,7 +172,9 @@ class BotTests(unittest.IsolatedAsyncioTestCase):
         async def fake_probe(vid):
             return details
 
-        async def fake_download(vid, quality, folder, max_bytes, max_seconds):
+        async def fake_download(vid, quality, folder, max_bytes, max_seconds, on_progress=None):
+            if on_progress is not None:
+                await on_progress(50, "downloading")
             out = folder / "output.mp4"
             out.write_bytes(self.video)
             return out

@@ -68,7 +68,6 @@ def create_app(links: Links, allowed_root: Path | None = None) -> web.Applicatio
     app[LINKS] = links
     app[ALLOWED_ROOT] = allowed_root if allowed_root is not None else links.root
     app.router.add_get("/d/{token}", download)
-    app.router.add_head("/d/{token}", download)
     return app
 
 

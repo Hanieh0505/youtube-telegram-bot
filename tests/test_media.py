@@ -26,7 +26,6 @@ class MediaTests(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(info.has_video and info.has_audio)
             self.assertAlmostEqual(info.duration, 3, delta=0.2)
         with self.assertRaises(media.MediaError):
-            # MP3 is not in the list of accepted upload containers
             await media.probe(await self._mp3(source))
         info = await self._probe_mp3()
         self.assertEqual(info, ("mp3", "audio"))
@@ -46,7 +45,7 @@ class MediaTests(unittest.IsolatedAsyncioTestCase):
         info = await self.convert(make(self.dir / "v", "720x1280", 1), "360")
         self.assertEqual((info.width, info.height), (360, 640))
         info = await self.convert(make(self.dir / "o", "321x241", 1, audio=False), "480")
-        self.assertEqual(info.height, 240)  # not upscaled, even number
+        self.assertEqual(info.height, 240)
         self.assertEqual(info.width % 2, 0)
         self.assertFalse(info.has_audio)
 

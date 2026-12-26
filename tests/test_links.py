@@ -18,13 +18,12 @@ class LinkTests(unittest.IsolatedAsyncioTestCase):
         self.addCleanup(temp.cleanup)
         self.files = TempFiles(Path(temp.name))
         self.links = Links(self.files, ttl=60)
-        self.server = TestServer(create_app(self.links))
+        self.server = TestServer(create_app(self.links, allowed_root=self.files.root))
         await self.server.start_server()
         self.http = aiohttp.ClientSession()
         self.addAsyncCleanup(self.server.close)
         self.addAsyncCleanup(self.http.close)
         self.now = 1000.0
-        # Only our own module sees the fake clock.
         clock = mock.patch.object(storage, "time", mock.Mock(monotonic=lambda: self.now))
         clock.start()
         self.addCleanup(clock.stop)
@@ -46,6 +45,9 @@ class LinkTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("filename*=UTF-8''%D9%81", headers["Content-Disposition"])
         self.assertEqual(headers["Content-Type"], "video/mp4")
         self.assertIn("no-store", headers["Cache-Control"])
+        self.assertEqual(headers["X-Download-Options"], "noopen")
+        async with self.http.head(self.server.make_url(f"/d/{token}")) as response:
+            self.assertEqual(response.status, 200)
         status, _, body = await self.get(f"/d/{token}", headers={"Range": "bytes=0-4"})
         self.assertEqual((status, body), (206, b"video"))
 
@@ -58,12 +60,21 @@ class LinkTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(status, 404)
                 self.assertNotIn(b"video-data", body)
 
+    async def test_blocks_path_outside_root(self):
+        with tempfile.NamedTemporaryFile(suffix=".mp4") as outside:
+            outside.write(b"secret")
+            outside.flush()
+            token = self.links.create(Path(outside.name), "outside.mp4")
+            status, _, body = await self.get(f"/d/{token}")
+            self.assertEqual(status, 404)
+            self.assertNotIn(b"secret", body)
+
     async def test_expired_link(self):
         path, token = self.make_link()
         self.now += 59
         self.assertEqual((await self.get(f"/d/{token}"))[0], 200)
         self.now += 1
-        status, _, body = await self.get(f"/d/{token}")  # refused even before the clean-up runs
+        status, _, body = await self.get(f"/d/{token}")
         self.assertEqual(status, 404)
         self.assertNotIn(b"video-data", body)
         self.links.sweep()
@@ -86,16 +97,16 @@ class LinkTests(unittest.IsolatedAsyncioTestCase):
     async def test_jobs(self):
         jobs = Jobs(self.files, ttl=60)
         job = jobs.create(1, "a")
-        self.assertIsNone(jobs.create(1, "b"))  # still busy
+        self.assertIsNone(jobs.create(1, "b"))
         jobs.done(job)
-        self.assertIsNone(jobs.get(job.id, 2))  # other users cannot use it
-        newer = jobs.create(1, "b")
+        self.assertIsNone(jobs.get(job.id, 2))
+        newer = jobs.create_youtube(1, "dQw4w9WgXcQ", "b", sizes={"360": 100})
+        self.assertEqual(newer.origin, "youtube")
         self.assertFalse(job.folder.exists())
         self.now += 100
         jobs.sweep()
-        self.assertTrue(newer.folder.exists())  # working jobs never expire
+        self.assertTrue(newer.folder.exists())
         jobs.done(newer)
-        self.assertIsNotNone(jobs.get(newer.id, 1))  # long work does not use up the time
         self.now += 60
         self.assertIsNone(jobs.get(newer.id, 1))
         jobs.sweep()

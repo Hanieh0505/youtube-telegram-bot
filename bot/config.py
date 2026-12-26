@@ -1,5 +1,6 @@
-"""Settings. Secrets are read only from the local .env file."""
+"""Settings. Secrets are read from the local .env file (with env fallback on servers)."""
 import logging
+import os
 from dataclasses import dataclass, field
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -9,7 +10,7 @@ from dotenv import dotenv_values
 ROOT = Path(__file__).resolve().parent.parent
 
 # Telegram Bot API limits (cloud API).
-MAX_INPUT_BYTES = 20 * 1000 * 1000  # bots cannot download bigger files
+MAX_INPUT_BYTES = 20 * 1000 * 1000  # bots cannot download bigger uploads
 MAX_TELEGRAM_BYTES = 50 * 1000 * 1000  # bots cannot send bigger files
 
 
@@ -25,6 +26,8 @@ class Config:
     web_host: str = "127.0.0.1"
     web_port: int = 8080
     link_ttl_minutes: int = 30
+    max_youtube_mb: int = 500
+    max_youtube_minutes: int = 120
     data_dir: Path = ROOT / "data"
 
     @property
@@ -32,16 +35,30 @@ class Config:
         return self.data_dir / "tmp"
 
     @property
+    def max_youtube_bytes(self) -> int:
+        return self.max_youtube_mb * 1_000_000
+
+    @property
+    def max_youtube_seconds(self) -> int:
+        return self.max_youtube_minutes * 60
+
+    @property
     def is_local(self) -> bool:
         return urlsplit(self.public_base_url).hostname in {"localhost", "127.0.0.1", "::1"}
 
 
-def load_config(env_file: Path = ROOT / ".env") -> Config:
+def load_config(env_file: Path | None = None) -> Config:
+    default_env = ROOT / ".env"
+    target = env_file if env_file is not None else default_env
     # utf-8-sig also accepts files saved by Notepad with a BOM.
-    raw = dotenv_values(env_file, encoding="utf-8-sig") if env_file.exists() else {}
+    raw = dotenv_values(target, encoding="utf-8-sig") if target.exists() else {}
+    use_os_env = env_file is None
 
     def text(name: str, default: str = "") -> str:
-        return (raw.get(name) or "").strip() or default
+        val = (raw.get(name) or "").strip()
+        if not val and use_os_env:
+            val = (os.environ.get(name) or "").strip()
+        return val or default
 
     def number(name: str, default: int, low: int, high: int) -> int:
         value = text(name, str(default))
@@ -61,6 +78,8 @@ def load_config(env_file: Path = ROOT / ".env") -> Config:
         web_host=text("WEB_HOST", "127.0.0.1"),
         web_port=port,
         link_ttl_minutes=number("LINK_TTL_MINUTES", 30, 1, 1440),
+        max_youtube_mb=number("MAX_YOUTUBE_MB", 500, 10, 4000),
+        max_youtube_minutes=number("MAX_YOUTUBE_MINUTES", 120, 1, 720),
     )
 
 

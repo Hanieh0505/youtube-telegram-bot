@@ -8,16 +8,19 @@ TEXTS: dict[str, dict[str, str]] = {
         "en": "زبان خود را انتخاب کنید:\nChoose your language:",
     },
     "menu": {
-        "fa": "سلام! 👋\n\n🔎 برای جستجو در یوتیوب، عبارت خود را بنویسید.\n"
-              "🎬 برای پردازش ویدیو، فایل ویدیوی خودتان را بفرستید (حداکثر ۲۰ مگابایت).",
-        "en": "Hello! 👋\n\n🔎 To search YouTube, just type what you are looking for.\n"
-              "🎬 To process a video, send me your own video file (20 MB at most).",
+        "fa": "سلام! 👋\n\n🔎 نام ویدیو را بنویسید یا لینک یوتیوب بفرستید تا کیفیت را انتخاب کنید "
+              "و آن را مستقیم در تلگرام یا با لینک دانلود مستقیم بگیرید.\n"
+              "🎬 همچنین می‌توانید فایل ویدیوی خودتان را بفرستید (حداکثر ۲۰ مگابایت) تا تبدیل و ارسال شود.",
+        "en": "Hello! 👋\n\n🔎 Type a search or send a YouTube link to pick a quality and receive "
+              "it directly in Telegram or via a direct download link.\n"
+              "🎬 You can also send your own video file (20 MB at most) to convert and deliver it.",
     },
     "btn_search": {"fa": "🔎 جستجو در یوتیوب", "en": "🔎 Search YouTube"},
     "btn_saved": {"fa": "⭐ ویدیوهای ذخیره‌شده من", "en": "⭐ My saved videos"},
     "btn_process": {"fa": "🎬 پردازش ویدیوی من", "en": "🎬 Process my video"},
     "btn_lang": {"fa": "🌐 تغییر زبان", "en": "🌐 Change language"},
     "btn_menu": {"fa": "🏠 منوی اصلی", "en": "🏠 Main menu"},
+    "btn_download_pick": {"fa": "⬇️ دانلود / انتخاب کیفیت", "en": "⬇️ Download / quality"},
     "btn_watch": {"fa": "▶️ تماشا در یوتیوب", "en": "▶️ Watch on YouTube"},
     "btn_save": {"fa": "⭐ ذخیره", "en": "⭐ Save"},
     "btn_saved_done": {"fa": "✅ ذخیره شد", "en": "✅ Saved"},
@@ -26,16 +29,22 @@ TEXTS: dict[str, dict[str, str]] = {
     "btn_mp3": {"fa": "🎵 فقط صدا (MP3)", "en": "🎵 Audio only (MP3)"},
     "btn_telegram": {"fa": "📤 ارسال در تلگرام", "en": "📤 Send in Telegram"},
     "btn_link": {"fa": "🔗 لینک دانلود مستقیم", "en": "🔗 Direct download link"},
-    "btn_download": {"fa": "⬇️ دانلود", "en": "⬇️ Download"},
+    "btn_download": {"fa": "⬇️ دانلود مستقیم", "en": "⬇️ Direct download"},
     # search
-    "ask_query": {"fa": "عبارت جستجو را بنویسید:", "en": "Type your search:"},
+    "ask_query": {
+        "fa": "عبارت جستجو یا لینک ویدیوی یوتیوب را بفرستید:",
+        "en": "Type your search or paste a YouTube video link:",
+    },
     "query_length": {
         "fa": "عبارت جستجو باید بین ۲ تا ۱۰۰ نویسه باشد.",
         "en": "The search must be between 2 and 100 characters.",
     },
     "searching": {"fa": "در حال جستجو…", "en": "Searching…"},
     "no_results": {"fa": "نتیجه‌ای پیدا نشد.", "en": "No results found."},
-    "results_done": {"fa": "نتایج جستجو: {count}", "en": "Search results: {count}"},
+    "results_done": {
+        "fa": "نتایج جستجو: {count}\nروی «دانلود / انتخاب کیفیت» روی هر ویدیو بزنید.",
+        "en": "Search results: {count}\nTap \"Download / quality\" on any video.",
+    },
     "live": {"fa": "پخش زنده", "en": "Live"},
     "key_missing": {
         "fa": "جستجوی یوتیوب موقتاً در دسترس نیست. لطفاً بعداً دوباره امتحان کنید.",
@@ -53,11 +62,51 @@ TEXTS: dict[str, dict[str, str]] = {
         "fa": "ارتباط با یوتیوب برقرار نشد. کمی بعد دوباره امتحان کنید.",
         "en": "Could not reach YouTube. Please try again shortly.",
     },
-    "no_youtube_download": {
-        "fa": "این ربات از یوتیوب دانلود نمی‌کند. برای جستجو، عبارت بنویسید؛ "
-              "برای پردازش، فایل ویدیوی خودتان را بفرستید.",
-        "en": "This bot does not download from YouTube. Type words to search, "
-              "or send your own video file to process it.",
+    "yt_invalid_link": {
+        "fa": "این لینک یوتیوب یک ویدیوی تکی معتبر نیست. لینک ویدیو یا عبارت جستجو را بفرستید.",
+        "en": "That is not a valid single YouTube video link. Send a video link or search words.",
+    },
+    # YouTube download
+    "yt_loading": {"fa": "در حال بررسی اطلاعات ویدیو…", "en": "Checking video details…"},
+    "choose_yt_quality": {
+        "fa": "🎬 <b>{title}</b>\n📺 {channel}  |  ⏱ {duration}\n\n"
+              "کیفیت مورد نظرتان را انتخاب کنید.\n"
+              "گزینه‌های دارای علامت 🔗 معمولاً بزرگ‌تر از ۵۰ مگابایت هستند و با لینک مستقیم ارائه می‌شوند.",
+        "en": "🎬 <b>{title}</b>\n📺 {channel}  |  ⏱ {duration}\n\n"
+              "Choose your preferred quality.\n"
+              "Options marked 🔗 are usually over 50 MB and will be delivered as a direct link.",
+    },
+    "downloading": {
+        "fa": "در حال آماده‌سازی ویدیو با کیفیت {quality}…\nممکن است چند لحظه طول بکشد.",
+        "en": "Preparing your video in {quality}…\nThis may take a moment.",
+    },
+    "ytdlp_missing": {
+        "fa": "ابزار دانلود ویدیو روی این رایانه نصب نیست؛ فعلاً دانلود از یوتیوب فعال نیست.",
+        "en": "The video downloader is not installed on this computer, so YouTube downloads are off.",
+    },
+    "yt_download_failed": {
+        "fa": "دانلود این ویدیو ناموفق بود. کیفیت دیگری را امتحان کنید یا کمی بعد دوباره تلاش کنید.",
+        "en": "Could not download this video. Try another quality or try again shortly.",
+    },
+    "yt_unavailable": {
+        "fa": "این ویدیو در دسترس نیست یا خصوصی است.",
+        "en": "This video is unavailable or private.",
+    },
+    "yt_live_unsupported": {
+        "fa": "پخش زنده فعلاً پشتیبانی نمی‌شود.",
+        "en": "Live streams are not supported yet.",
+    },
+    "yt_too_long": {
+        "fa": "مدت این ویدیو از سقف مجاز ({minutes} دقیقه) بیشتر است.",
+        "en": "This video is longer than the allowed limit ({minutes} minutes).",
+    },
+    "yt_too_large": {
+        "fa": "حجم این کیفیت از سقف مجاز سرور ({mb} مگابایت) بیشتر است. کیفیت پایین‌تر را امتحان کنید.",
+        "en": "This quality exceeds the server limit ({mb} MB). Please try a lower quality.",
+    },
+    "yt_mp3_needs_ffmpeg": {
+        "fa": "برای تبدیل به MP3 نیاز به FFmpeg روی این رایانه است.",
+        "en": "Converting to MP3 requires FFmpeg on this computer.",
     },
     # saved
     "saved_title": {"fa": "⭐ ویدیوهای ذخیره‌شده ({count}):", "en": "⭐ Your saved videos ({count}):"},
@@ -69,7 +118,7 @@ TEXTS: dict[str, dict[str, str]] = {
         "fa": "اطلاعات این ویدیو دیگر موجود نیست. دوباره جستجو کنید.",
         "en": "This video's details are no longer available. Please search again.",
     },
-    # processing
+    # processing user uploads
     "ask_video": {
         "fa": "فایل ویدیوی خودتان را بفرستید (حداکثر ۲۰ مگابایت). "
               "فقط ویدیویی بفرستید که مالک آن هستید یا اجازه استفاده از آن را دارید.",
@@ -115,8 +164,8 @@ TEXTS: dict[str, dict[str, str]] = {
               "Choose a lower quality or the direct download link.",
     },
     "expired_job": {
-        "fa": "این درخواست منقضی شده است. ویدیو را دوباره بفرستید.",
-        "en": "This request has expired. Please send the video again.",
+        "fa": "این درخواست منقضی شده است. ویدیو را دوباره انتخاب کنید یا بفرستید.",
+        "en": "This request has expired. Please select or send the video again.",
     },
     # delivery
     "sending": {"fa": "در حال ارسال فایل…", "en": "Sending your file…"},
@@ -129,10 +178,14 @@ TEXTS: dict[str, dict[str, str]] = {
         "en": "Sending in Telegram failed. Try again or choose the direct link.",
     },
     "link_ready": {
-        "fa": "🔗 لینک خصوصی دانلود شما:\n{url}\n\n⏳ تا {minutes} دقیقه معتبر است و سپس فایل حذف می‌شود. "
+        "fa": "🔗 لینک مستقیم دانلود شما:\n{url}\n\n"
+              "این لینک را در مرورگر (گوگل/کروم) باز کنید تا مستقیم دانلود شود.\n"
+              "⏳ تا {minutes} دقیقه معتبر است و سپس فایل حذف می‌شود. "
               "هر کسی که لینک را داشته باشد می‌تواند فایل را دانلود کند.",
-        "en": "🔗 Your private download link:\n{url}\n\n⏳ Valid for {minutes} minutes, then the file is "
-              "deleted. Anyone who has the link can download the file.",
+        "en": "🔗 Your direct download link:\n{url}\n\n"
+              "Open it in your browser (Chrome/Google) to download directly.\n"
+              "⏳ Valid for {minutes} minutes, then the file is deleted. "
+              "Anyone who has the link can download the file.",
     },
     "link_local_note": {
         "fa": "\n\nℹ️ این لینک محلی است و فقط روی رایانه‌ای باز می‌شود که ربات روی آن اجراست.",

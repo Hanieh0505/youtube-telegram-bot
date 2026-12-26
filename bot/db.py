@@ -79,7 +79,17 @@ class Database:
         )
         await self._db.commit()
 
-    # --- search cache ---
+    # --- videos & search cache ---
+    async def upsert_video(self, video: Video) -> None:
+        now = time.time()
+        await self._db.execute(
+            "INSERT INTO videos VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(video_id) DO UPDATE SET "
+            "title = excluded.title, channel = excluded.channel, duration = excluded.duration, "
+            "thumbnail = excluded.thumbnail, updated_at = excluded.updated_at",
+            (video.video_id, video.title, video.channel, video.duration, video.thumbnail, now),
+        )
+        await self._db.commit()
+
     async def put_search(self, query: str, videos: list[Video]) -> None:
         now = time.time()
         await self._db.executemany(

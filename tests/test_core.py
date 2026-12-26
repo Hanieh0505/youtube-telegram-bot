@@ -27,14 +27,22 @@ class ConfigTests(unittest.TestCase):
     def test_values_and_defaults(self):
         config = self.load("BOT_TOKEN=abc\nPUBLIC_BASE_URL=https://x.example/\n", "utf-8-sig")
         self.assertEqual((config.bot_token, config.public_base_url), ("abc", "https://x.example"))
+        self.assertEqual((config.max_youtube_mb, config.max_youtube_minutes), (500, 120))
         self.assertFalse(config.is_local)
         self.assertNotIn("abc", repr(config))
-        config = self.load("WEB_PORT=9000\n")
+        config = self.load("WEB_PORT=9000\nMAX_YOUTUBE_MB=250\nMAX_YOUTUBE_MINUTES=45\n")
         self.assertEqual(config.public_base_url, "http://localhost:9000")
+        self.assertEqual((config.max_youtube_mb, config.max_youtube_minutes), (250, 45))
         self.assertTrue(config.is_local)
 
     def test_bad_values(self):
-        for text in ("WEB_PORT=abc", "LINK_TTL_MINUTES=0", "PUBLIC_BASE_URL=example.com"):
+        for text in (
+            "WEB_PORT=abc",
+            "LINK_TTL_MINUTES=0",
+            "PUBLIC_BASE_URL=example.com",
+            "MAX_YOUTUBE_MB=5",
+            "MAX_YOUTUBE_MINUTES=0",
+        ):
             with self.subTest(text), self.assertRaises(ConfigError):
                 self.load(text)
 
@@ -52,7 +60,6 @@ class TextTests(unittest.TestCase):
                 self.assertEqual(set(texts), {"fa", "en"})
                 self.assertTrue(texts["fa"] and texts["en"])
                 self.assertEqual(fields(texts["fa"]), fields(texts["en"]))
-
 
     def test_no_internal_settings_shown_to_users(self):
         for key, texts in TEXTS.items():
@@ -83,6 +90,10 @@ class DatabaseTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(await self.db.unsave(2, A.video_id))
         self.assertTrue(await self.db.unsave(1, B.video_id))
         self.assertFalse(await self.db.is_saved(1, B.video_id))
+
+    async def test_upsert_video(self):
+        await self.db.upsert_video(A)
+        self.assertEqual(await self.db.get_video(A.video_id), A)
 
     async def test_language_and_saved_survive_restart(self):
         await self.db.put_search("q", [A])
@@ -143,10 +154,17 @@ class YouTubeTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(first[0].duration, "4:05")
         self.assertEqual(first[0].url, "https://www.youtube.com/watch?v=video000000")
         self.assertEqual(await self.client.search(" hello world "), first)
-        self.assertEqual(len(self.calls), 2)  # the repeat used the cache
+        self.assertEqual(len(self.calls), 2)
         for call in self.calls:
             self.assertEqual(call.headers["X-Goog-Api-Key"], "KEY")
             self.assertNotIn("KEY", str(call.url))
+
+    async def test_fallback_used_when_key_missing(self):
+        async def fallback(query, limit):
+            return [A]
+
+        client = yt.YouTube("", self.db, search_fallback=fallback)
+        self.assertEqual(await client.search("fallback query"), [A])
 
     async def test_errors(self):
         cases = {
@@ -161,7 +179,7 @@ class YouTubeTests(unittest.IsolatedAsyncioTestCase):
                 await self.client.search("x y")
             self.assertIs(type(caught.exception), expected)
         self.failure = None
-        self.assertEqual(len(await self.client.search("x y")), 5)  # errors are not cached
+        self.assertEqual(len(await self.client.search("x y")), 5)
 
     async def test_missing_key_makes_no_request(self):
         client = yt.YouTube("", self.db)

@@ -1,4 +1,4 @@
-"""Start with:  py -m bot"""
+"""Start with:  py -m bot   (or python3 -m bot)"""
 import asyncio
 import logging
 import sys
@@ -8,7 +8,7 @@ from aiogram.exceptions import TelegramNetworkError, TelegramUnauthorizedError
 from aiogram.types import BotCommand
 from aiogram.utils.token import TokenValidationError
 
-from . import media, web
+from . import downloader, media, web
 from .config import Config, ConfigError, RedactingFormatter, load_config
 from .db import Database
 from .handlers import App, create_router
@@ -34,7 +34,8 @@ async def run(config: Config) -> None:
     bot = Bot(config.bot_token)
     files = TempFiles(config.tmp_dir)
     db = Database(config.data_dir / "bot.db")
-    youtube = YouTube(config.youtube_api_key, db)
+    fallback = downloader.search_videos if downloader.available() else None
+    youtube = YouTube(config.youtube_api_key, db, search_fallback=fallback)
     jobs, links = Jobs(files), Links(files, config.link_ttl_minutes * 60)
     runner = task = None
     try:
@@ -42,7 +43,7 @@ async def run(config: Config) -> None:
         files.clear()
         await db.open()
         await db.purge(CACHE_SECONDS)
-        runner = await web.start(links, config.web_host, config.web_port)
+        runner = await web.start(links, config.web_host, config.web_port, allowed_root=files.root)
         task = asyncio.create_task(sweeper(files, jobs, links))
         await bot.set_my_commands([
             BotCommand(command="start", description="شروع / Start"),
@@ -77,9 +78,14 @@ def main() -> int:
         log.error("BOT_TOKEN is missing. Copy .env.example to .env and put your bot token there.")
         return 1
     if not config.youtube_api_key:
-        log.warning("YOUTUBE_API_KEY is missing: YouTube search will show a message instead.")
+        if downloader.available():
+            log.info("YOUTUBE_API_KEY is not set: using yt-dlp search fallback.")
+        else:
+            log.warning("YOUTUBE_API_KEY is missing and yt-dlp was not found: search is unavailable.")
+    if not downloader.available():
+        log.warning("yt-dlp was not found: YouTube downloading is switched off.")
     if not media.available():
-        log.warning("FFmpeg was not found: video processing is switched off.")
+        log.warning("FFmpeg was not found: MP3 conversion, upload processing and HD merging are off.")
     try:
         asyncio.run(run(config))
     except (TokenValidationError, TelegramUnauthorizedError):

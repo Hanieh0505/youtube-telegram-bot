@@ -4,15 +4,17 @@ import logging
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 import aiohttp
 from aiogram import Bot, Dispatcher
 from aiogram.client.session.aiohttp import AiohttpSession
 from aiogram.client.telegram import TelegramAPIServer
-from aiogram.types import Update
 from aiohttp import web
 from aiohttp.test_utils import TestServer
+from aiogram.types import Update
 
+from bot import downloader
 from bot.config import Config
 from bot.db import Database, Video
 from bot.handlers import App, create_router, output_name
@@ -54,7 +56,7 @@ class BotTests(unittest.IsolatedAsyncioTestCase):
         self.addAsyncCleanup(self.db.close)
         self.files = TempFiles(Path(temp.name))
         links = Links(self.files, 60)
-        self.server = TestServer(create_app(links))
+        self.server = TestServer(create_app(links, allowed_root=self.files.root))
         await self.server.start_server()
         self.addAsyncCleanup(self.server.close)
         config = Config(public_base_url=str(self.server.make_url("")).rstrip("/"))
@@ -132,7 +134,7 @@ class BotTests(unittest.IsolatedAsyncioTestCase):
             await self.press(f"menu:{action}")
             self.assertTrue(self.buttons())
 
-    async def test_search_save_and_list(self):
+    async def test_search_save_and_download_button(self):
         videos = [Video(f"video00000{n}", f"T<{n}>", "C&C", "1:00", "https://t/x.jpg") for n in range(6)]
         await self.db.put_search("cats", videos[:5])
         await self.send(text="Cats")
@@ -140,6 +142,7 @@ class BotTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(photos), 5)
         for part in ("T&lt;0&gt;", "C&amp;C", "1:00", "https://www.youtube.com/watch?v=video000000"):
             self.assertIn(part, photos[0]["caption"])
+        self.assertIn("dl:video000000", photos[0]["reply_markup"])
         self.assertIn("save:video000000", photos[0]["reply_markup"])
         self.fail = {"sendPhoto"}  # a broken thumbnail still gives five results
         await self.send(text="Cats")
@@ -152,18 +155,55 @@ class BotTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn(t("en", "saved_already"), self.texts())
         await self.send(text="/saved")
         self.assertIn("(6)", self.texts()[0])
+        self.assertIn("dl:video000005", self.buttons())
         self.assertIn("saved:1", self.buttons())
         await self.press("saved:1")
         self.assertIn("saved:0", self.buttons())
-        await self.press("unsave:1:video000000")  # last one on page 2: falls back to page 1
+        await self.press("unsave:1:video000000")
         self.assertIn("(5)", self.texts()[0])
         self.assertNotIn("saved:1", self.buttons())
 
-    async def test_missing_key_and_youtube_link(self):
+    async def test_youtube_search_pick_quality_and_direct_link(self):
+        video = Video("dQw4w9WgXcQ", "Demo Clip", "Test Channel", "0:02", "")
+        details = downloader.VideoDetails(
+            video=video, duration_seconds=2, is_live=False, sizes={"360": 500_000, "720": 2_000_000}
+        )
+
+        async def fake_probe(vid):
+            return details
+
+        async def fake_download(vid, quality, folder, max_bytes, max_seconds):
+            out = folder / "output.mp4"
+            out.write_bytes(self.video)
+            return out
+
+        with (
+            mock.patch.object(downloader, "available", return_value=True),
+            mock.patch.object(downloader, "probe_video", fake_probe),
+            mock.patch.object(downloader, "download_video", fake_download),
+        ):
+            await self.send(text=video.url)
+            choices = self.buttons()
+            self.assertTrue(any(b.endswith(":360") for b in choices))
+            self.assertTrue(any(b.endswith(":720") for b in choices))
+            self.assertTrue(any(b.endswith(":1080") for b in choices))
+            self.assertTrue(any(b.endswith(":mp3") for b in choices))
+            pick = next(b for b in choices if b.endswith(":720"))
+            job_id = pick.split(":")[1]
+            await self.press(pick)
+            self.assertEqual(self.buttons(), [f"d:{job_id}:tg", f"d:{job_id}:link"])
+            await self.press(f"d:{job_id}:link")
+            text = self.texts()[-1]
+            url = next(line for line in text.splitlines() if line.startswith("http"))
+            async with aiohttp.ClientSession() as http, http.get(url) as response:
+                self.assertEqual(response.status, 200)
+                self.assertIn("Demo Clip_720p.mp4", response.headers["Content-Disposition"])
+
+    async def test_missing_key_and_invalid_youtube_link(self):
         await self.send(text="something new")
         self.assertIn(t("en", "key_missing"), self.texts())
-        await self.send(text="https://youtu.be/abc")
-        self.assertEqual(self.texts(), [t("en", "no_youtube_download")])
+        await self.send(text="https://www.youtube.com/playlist?list=PL123")
+        self.assertEqual(self.texts(), [t("en", "yt_invalid_link")])
 
     async def test_telegram_delivery(self):
         for quality, method, field, name in (

@@ -14,8 +14,7 @@ from aiogram.types import (
 )
 from aiohttp import ClientError
 
-from . import keyboards as kb
-from . import media
+from . import downloader, keyboards as kb, media
 from .config import MAX_INPUT_BYTES, MAX_TELEGRAM_BYTES, Config
 from .db import Database, Video
 from .i18n import LANGS, t
@@ -29,7 +28,6 @@ TRANSFER_TIMEOUT = 600
 VIDEO_SUFFIXES = {
     ".mp4", ".m4v", ".mov", ".mkv", ".webm", ".avi", ".flv", ".ts", ".mpg", ".mpeg", ".wmv", ".3gp",
 }
-YOUTUBE_LINK = re.compile(r"(?:https?://|www\.)\S*youtu|youtu\.be/|youtube\.com/", re.I)
 
 
 @dataclass
@@ -40,7 +38,7 @@ class App:
     jobs: Jobs
     links: Links
     max_telegram_bytes: int = MAX_TELEGRAM_BYTES
-    # One conversion at a time keeps the computer responsive.
+    # One conversion/download at a time keeps the computer responsive.
     slots: asyncio.Semaphore = field(default_factory=lambda: asyncio.Semaphore(1))
 
 
@@ -68,10 +66,19 @@ async def edit(message: Message, text: str, markup=None) -> None:
             raise
 
 
-def output_name(title: str, quality: str) -> str:
+def quality_label(quality: str) -> str:
+    return "MP3" if quality == "mp3" else f"{quality}p"
+
+
+def quality_suffix(quality: str) -> str:
+    return ".mp3" if quality == "mp3" else ".mp4"
+
+
+def output_name(title: str, quality: str, actual_suffix: str | None = None) -> str:
     stem = re.sub(r'[\x00-\x1f\x7f<>:"/\\|?*\u200e\u200f\u202a-\u202e\u2066-\u2069]+', "_", title)
     stem = stem.strip(" ._")[:80] or "video"
-    return f"{stem}_{media.label(quality)}{media.suffix(quality)}"
+    ext = actual_suffix if actual_suffix else quality_suffix(quality)
+    return f"{stem}_{quality_label(quality)}{ext}"
 
 
 def megabytes(size: int) -> str:
@@ -106,13 +113,17 @@ async def open_menu(callback: CallbackQuery, app: App) -> None:
     await answer(callback)
 
 
-# --- YouTube search ---
+# --- YouTube search & direct link ---
 
 async def search(message: Message, app: App) -> None:
     lang = await user_lang(app, message.from_user)
     query = message.text.strip()
-    if YOUTUBE_LINK.search(query):
-        await message.answer(t(lang, "no_youtube_download"))
+    video_id = downloader.extract_video_id(query)
+    if video_id:
+        await open_youtube_picker(message, message.from_user.id, app, lang, video_id)
+        return
+    if downloader.looks_like_youtube_url(query):
+        await message.answer(t(lang, "yt_invalid_link"))
         return
     if not 2 <= len(query) <= 100:
         await message.answer(t(lang, "query_length"))
@@ -147,6 +158,74 @@ async def send_result(message: Message, app: App, lang: str, video: Video) -> No
         except TelegramBadRequest:
             log.info("Telegram could not load a thumbnail; sending text instead")
     await message.answer(text, parse_mode="HTML", reply_markup=markup)
+
+
+async def open_youtube_picker(
+    target_message: Message,
+    user_id: int,
+    app: App,
+    lang: str,
+    video_id: str,
+) -> None:
+    if not downloader.is_valid_video_id(video_id):
+        await target_message.answer(t(lang, "yt_invalid_link"))
+        return
+    if not downloader.available():
+        await target_message.answer(t(lang, "ytdlp_missing"))
+        return
+    status = await target_message.answer(t(lang, "yt_loading"))
+    sizes: dict[str, int] = {}
+    video: Video | None = None
+    try:
+        details = await downloader.probe_video(video_id)
+        if details.is_live:
+            await edit(status, t(lang, "yt_live_unsupported"), kb.back(lang))
+            return
+        if details.duration_seconds > app.config.max_youtube_seconds:
+            await edit(
+                status,
+                t(lang, "yt_too_long", minutes=app.config.max_youtube_minutes),
+                kb.back(lang),
+            )
+            return
+        video = details.video
+        sizes = details.sizes
+        await app.db.upsert_video(video)
+    except downloader.DownloadError as error:
+        log.warning("YouTube probe failed: %s %s", type(error).__name__, error)
+        if isinstance(error, (downloader.ToolMissing, downloader.Unavailable, downloader.LiveUnsupported)):
+            await edit(status, t(lang, error.key), kb.back(lang))
+            return
+        # Fallback to cached metadata if probe had a transient glitch.
+        video = await app.db.get_video(video_id)
+        if video is None:
+            await edit(status, t(lang, error.key), kb.back(lang))
+            return
+
+    job = app.jobs.create_youtube(user_id, video.video_id, video.title, sizes=sizes)
+    if job is None:
+        await edit(status, t(lang, "busy"), kb.back(lang))
+        return
+    text = t(
+        lang,
+        "choose_yt_quality",
+        title=escape(video.title),
+        channel=escape(video.channel),
+        duration=video.duration or t(lang, "live"),
+    )
+    await edit(
+        status,
+        text,
+        kb.yt_qualities(lang, job.id, sizes=sizes, max_telegram_bytes=app.max_telegram_bytes),
+    )
+
+
+async def pick_youtube_video(callback: CallbackQuery, app: App) -> None:
+    lang = await user_lang(app, callback.from_user)
+    video_id = callback.data.split(":", 1)[1]
+    await answer(callback)
+    # Reply with a new message so the search result card stays usable.
+    await open_youtube_picker(callback.message, callback.from_user.id, app, lang, video_id)
 
 
 async def save_video(callback: CallbackQuery, app: App) -> None:
@@ -203,7 +282,7 @@ async def unsave_video(callback: CallbackQuery, app: App) -> None:
     await answer(callback, t(lang, "saved_removed"))
 
 
-# --- processing ---
+# --- processing uploaded videos ---
 
 async def receive_video(message: Message, app: App, bot: Bot) -> None:
     lang = await user_lang(app, message.from_user)
@@ -265,7 +344,69 @@ async def choose_quality(callback: CallbackQuery, app: App) -> None:
     lang = await user_lang(app, callback.from_user)
     quality = callback.data.split(":")[2]
     job = await find_job(callback, app, lang)
-    if job is None or quality not in media.LOWER:
+    if job is None:
+        return
+    if job.origin == "youtube":
+        await _prepare_youtube(callback, app, lang, job, quality)
+        return
+    await _prepare_upload(callback, app, lang, job, quality)
+
+
+async def _prepare_youtube(callback: CallbackQuery, app: App, lang: str, job, quality: str) -> None:
+    if quality not in downloader.YT_QUALITIES:
+        return
+    if not downloader.available():
+        await answer(callback, t(lang, "ytdlp_missing"), alert=True)
+        return
+    if quality == "mp3" and not media.available():
+        await answer(callback, t(lang, "yt_mp3_needs_ffmpeg"), alert=True)
+        return
+    job.busy = True  # set before first await so double taps cannot start duplicate downloads
+    try:
+        await answer(callback)
+        await edit(callback.message, t(lang, "downloading", quality=quality_label(quality)))
+        if job.output:
+            job.output.unlink(missing_ok=True)
+            job.output = None
+        try:
+            async with app.slots:
+                target = await downloader.download_video(
+                    job.video_id,
+                    quality,
+                    job.folder,
+                    max_bytes=app.config.max_youtube_bytes,
+                    max_seconds=app.config.max_youtube_seconds,
+                )
+        except downloader.TooLarge:
+            await edit(
+                callback.message,
+                t(lang, "yt_too_large", mb=app.config.max_youtube_mb),
+                kb.yt_qualities(lang, job.id, job.sizes, app.max_telegram_bytes),
+            )
+            return
+        except downloader.TooLong:
+            await edit(
+                callback.message,
+                t(lang, "yt_too_long", minutes=app.config.max_youtube_minutes),
+                kb.back(lang),
+            )
+            return
+        except downloader.DownloadError as error:
+            log.warning("YouTube download failed: %s %s", type(error).__name__, error)
+            await edit(
+                callback.message,
+                t(lang, error.key),
+                kb.yt_qualities(lang, job.id, job.sizes, app.max_telegram_bytes),
+            )
+            return
+        job.output, job.quality = target, quality
+        await offer_delivery(callback.message, app, lang, job)
+    finally:
+        app.jobs.done(job)
+
+
+async def _prepare_upload(callback: CallbackQuery, app: App, lang: str, job, quality: str) -> None:
+    if quality not in media.LOWER:
         return
     if quality == "mp3" and not job.info.has_audio:
         await answer(callback, t(lang, "no_audio"), alert=True)
@@ -293,10 +434,19 @@ async def choose_quality(callback: CallbackQuery, app: App) -> None:
 
 async def offer_delivery(message: Message, app: App, lang: str, job, prefix: str = "") -> None:
     size = job.output.stat().st_size
-    values = {"quality": media.label(job.quality), "size": megabytes(size)}
+    values = {"quality": quality_label(job.quality), "size": megabytes(size)}
     if size >= app.max_telegram_bytes:
         text = t(lang, "output_too_large", **values)
-        markup = kb.too_large(lang, job.id, job.quality, job.info.has_audio)
+        has_audio = job.info.has_audio if job.info else True
+        markup = kb.too_large(
+            lang,
+            job.id,
+            job.quality,
+            has_audio,
+            origin=job.origin,
+            sizes=job.sizes,
+            max_telegram_bytes=app.max_telegram_bytes,
+        )
     else:
         text = t(lang, "ready", **values)
         markup = kb.delivery(lang, job.id)
@@ -329,7 +479,8 @@ async def deliver_telegram(message: Message, app: App, bot: Bot, lang: str, job)
         await offer_delivery(message, app, lang, job)
         return
     await edit(message, t(lang, "sending"))
-    file = FSInputFile(job.output, filename=output_name(job.title, job.quality))
+    filename = output_name(job.title, job.quality, actual_suffix=job.output.suffix)
+    file = FSInputFile(job.output, filename=filename)
     try:
         if job.quality == "mp3":
             await bot.send_audio(message.chat.id, file, request_timeout=TRANSFER_TIMEOUT)
@@ -346,8 +497,9 @@ async def deliver_telegram(message: Message, app: App, bot: Bot, lang: str, job)
 
 
 async def deliver_link(message: Message, app: App, lang: str, job) -> None:
-    # The link takes over the folder; the uploaded original is no longer needed.
-    token = app.links.create(job.output, output_name(job.title, job.quality))
+    # The link takes over the folder; any uploaded original is no longer needed.
+    filename = output_name(job.title, job.quality, actual_suffix=job.output.suffix)
+    token = app.links.create(job.output, filename)
     app.jobs.release(job)
     job.source.unlink(missing_ok=True)
     url = f"{app.config.public_base_url}/d/{token}"
@@ -393,6 +545,7 @@ def create_router() -> Router:
     router.message.register(unsupported, ~F.text)
     router.callback_query.register(set_language, F.data.startswith("lang:"))
     router.callback_query.register(open_menu, F.data.startswith("menu:"))
+    router.callback_query.register(pick_youtube_video, F.data.startswith("dl:"))
     router.callback_query.register(save_video, F.data.startswith("save:"))
     router.callback_query.register(show_saved, F.data.startswith("saved:"))
     router.callback_query.register(unsave_video, F.data.startswith("unsave:"))

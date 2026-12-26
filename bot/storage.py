@@ -1,4 +1,4 @@
-"""Temporary files: processing jobs, private download links and their clean-up."""
+"""Temporary files: upload/YouTube jobs, private download links and their clean-up."""
 import re
 import secrets
 import shutil
@@ -49,6 +49,9 @@ class Job:
     user_id: int
     folder: Path
     title: str
+    origin: str = "upload"  # "upload" | "youtube"
+    video_id: str = ""
+    sizes: dict[str, int] = field(default_factory=dict)
     info: MediaInfo | None = None
     quality: str = ""
     output: Path | None = None
@@ -61,7 +64,7 @@ class Job:
 
 
 class Jobs:
-    """At most one job per user."""
+    """At most one active job per user."""
 
     def __init__(self, files: TempFiles, ttl: float = JOB_TTL):
         self._files = files
@@ -69,13 +72,39 @@ class Jobs:
         self._by_user: dict[int, Job] = {}
 
     def create(self, user_id: int, title: str) -> Job | None:
-        """Replace the user's idle job. Return None while it is still working."""
+        """Replace the user's idle job for an uploaded file. Return None while busy."""
         old = self._by_user.get(user_id)
         if old:
             if old.busy:
                 return None
             self.drop(old)
-        job = Job(secrets.token_hex(6), user_id, self._files.new_folder(), title)
+        job = Job(secrets.token_hex(6), user_id, self._files.new_folder(), title, origin="upload")
+        self._by_user[user_id] = job
+        return job
+
+    def create_youtube(
+        self,
+        user_id: int,
+        video_id: str,
+        title: str,
+        sizes: dict[str, int] | None = None,
+    ) -> Job | None:
+        """Replace the user's idle job for a YouTube video. Return None while busy."""
+        old = self._by_user.get(user_id)
+        if old:
+            if old.busy:
+                return None
+            self.drop(old)
+        job = Job(
+            secrets.token_hex(6),
+            user_id,
+            self._files.new_folder(),
+            title,
+            origin="youtube",
+            video_id=video_id,
+            sizes=dict(sizes or {}),
+            busy=False,
+        )
         self._by_user[user_id] = job
         return job
 
@@ -123,6 +152,10 @@ class Links:
         self._files = files
         self._ttl = ttl
         self._links: dict[str, Link] = {}
+
+    @property
+    def root(self) -> Path:
+        return self._files.root
 
     def create(self, path: Path, filename: str) -> str:
         token = secrets.token_urlsafe(32)

@@ -1,15 +1,21 @@
-"""YouTube search through the official Data API v3. Metadata only: nothing is downloaded."""
+"""YouTube search through the official Data API v3, with optional yt-dlp fallback."""
 import asyncio
+import logging
 import re
 import unicodedata
+from collections.abc import Awaitable, Callable
 
 import aiohttp
 
 from .db import Database, Video
 
+log = logging.getLogger(__name__)
+
 API = "https://www.googleapis.com/youtube/v3"
 RESULTS = 5
 CACHE_SECONDS = 24 * 3600
+
+SearchFallback = Callable[[str, int], Awaitable[list[Video]]]
 
 
 class YouTubeError(Exception):
@@ -46,10 +52,17 @@ def format_duration(iso: str) -> str:
 
 
 class YouTube:
-    def __init__(self, api_key: str, db: Database, api: str = API):
+    def __init__(
+        self,
+        api_key: str,
+        db: Database,
+        api: str = API,
+        search_fallback: SearchFallback | None = None,
+    ):
         self._key = api_key
         self._db = db
         self._api = api
+        self._search_fallback = search_fallback
         self._session: aiohttp.ClientSession | None = None
 
     async def close(self) -> None:
@@ -61,17 +74,27 @@ class YouTube:
         cached = await self._db.get_search(query, CACHE_SECONDS)
         if cached is not None:
             return cached
-        if not self._key:
-            raise KeyMissing
-        found = await self._get(
-            "search", part="id", type="video", maxResults=str(RESULTS), q=query
-        )
-        ids = [item["id"]["videoId"] for item in found.get("items", [])]
-        videos: list[Video] = []
-        if ids:
-            details = await self._get("videos", part="snippet,contentDetails", id=",".join(ids))
-            by_id = {item["id"]: item for item in details.get("items", [])}
-            videos = [self._video(by_id[i]) for i in ids if i in by_id]
+        try:
+            if not self._key:
+                raise KeyMissing
+            found = await self._get(
+                "search", part="id", type="video", maxResults=str(RESULTS), q=query
+            )
+            ids = [item["id"]["videoId"] for item in found.get("items", [])]
+            videos: list[Video] = []
+            if ids:
+                details = await self._get("videos", part="snippet,contentDetails", id=",".join(ids))
+                by_id = {item["id"]: item for item in details.get("items", [])}
+                videos = [self._video(by_id[i]) for i in ids if i in by_id]
+        except (KeyMissing, KeyInvalid, QuotaExceeded) as error:
+            if self._search_fallback is None:
+                raise
+            log.info("YouTube API unavailable (%s); trying fallback search", type(error).__name__)
+            try:
+                videos = await self._search_fallback(query, RESULTS)
+            except Exception as fallback_error:
+                log.warning("Fallback search failed: %s", fallback_error)
+                raise error from None
         await self._db.put_search(query, videos)
         return videos
 

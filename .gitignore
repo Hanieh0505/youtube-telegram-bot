@@ -1,0 +1,28 @@
+# Secrets
+.env
+.env.*
+!.env.example
+
+# Databases, temporary files and processed videos
+data/
+*.db
+*.db-*
+*.sqlite
+*.sqlite3
+*.mp4
+*.mov
+*.mkv
+*.webm
+*.avi
+*.mp3
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+venv/
+
+# Logs and editors
+*.log
+.vscode/
+.idea/
